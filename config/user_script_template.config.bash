@@ -33,6 +33,7 @@ us_skeleton_symlink=(
   ./tool/local/exec/aider.sh
 )
 
+# XXX: uc_skeleton is not used
 uc_skeleton_symlink=(
   ./tool/local/exec/aider.sh
 # TODO: move other run- links into new uc config set
@@ -41,20 +42,30 @@ uc_skeleton_symlink=(
 )
 
 # TODO: apply a configurable sequence of features, instead of an script-hardcoded outline
-# The process picks up after basic configure.bash facts are established, which
-# is just
-#
+uc_configure_build_steps=(
+  config
+  build
+)
+
 uc_configure_features=(
+
   us-skeleton-copy
   us-skeleton-symlink
+
   uc-diag
   uc-xredo-common
   uc-xredo-inc
   uc-xredo-schema
   uc-xredo-selectmap
+  xredo-build-package-namemap
+  xredo-build-ns1-src
+  xredo-build-linkml-schema
+  xredo-test
+
   us-redo-build-config
   us-redo-build-env
   #us-project-license
 )
+#xredo_build_groups=( common us-src bashunit linkml )
 
 # Id: user_script_template         vim:set ft=bash sw=2 sts=2 et:

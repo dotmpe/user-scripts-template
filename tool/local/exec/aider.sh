@@ -18,8 +18,8 @@ LOCAL_SEED_ENV=env.sh
 LOCAL_ENV=default.bash
 LLM_CONF=uc_llm_conf.bash
 
-for var in LOCAL_{,SEED}_ENV LLM_CONF; do
-  _=$( PATH=$UC_ETC_PATH \builtin command -v "${!var}" ) &&
+for var in LOCAL_{,SEED_}ENV LLM_CONF; do
+  _=$( PATH=$UC_ETC_PATH \builtin command -v "${!var:?Expected $var env}" ) &&
   printf -v "${var}_FILE" '%s' "$_"
   [[ ! -s "$_" || ! -r "$_" ]] || \builtin . "$_"
   declare -x "${var}"{,_FILE}

@@ -102,7 +102,7 @@
   :failerr "Found unguarded tooling invocation(s), see before lines"
 }
 
-:xredo-build-namemap-target() {
+:xredo-build:namemap-config-recipe() {
 
   redo-ifchange "${PACKAGE_NAMEMAP_YAML:?}" &&
   PACK_PREF=us_pack_ \
@@ -113,7 +113,7 @@
   redo-stamp < <(grep -Pv '^([\t ]*|[\t ]*\#.*)$' "${usertools_namemap:?}")
 }
 
-:xredo-build-ns1-target() {
+:xredo-build-ns1-recipe() {
   local src
   for src in "${redo_sources[@]:?}"; do
     src=${src#src/}
@@ -123,7 +123,7 @@
   redo-ifchange "${redo_sources[@]}" "${redo_targets[@]}"
 }
 
-:xredo-build-target() {
+:xredo-build-recipe() {
   redo-always &&
   if [[ ${xredo_build_targets[*]:+set} ]]; then
     redo-ifchange "${xredo_build_targets[@]:?}" &&
@@ -134,7 +134,7 @@
   fi
 }
 
-:xredo-check-recipe() {
+:xredo-check-param-recipe() {
   local diag script
   : "${XREDO_TARGET#@check:}"; IFS=: read -r script diag <<<"${_}" &&
   : "${script:?$(:unset-err script 'Input source file')}"
@@ -171,7 +171,7 @@
   esac
 }
 
-:xredo-check-target() {
+:xredo-check-recipe() {
   redo-always
   redo-ifchange "${xredo_build_targets[@]}" || return
 
@@ -215,12 +215,12 @@
   fi
 }
 
-:xredo-config-target() {
+:xredo-config-recipe() {
   local redo_sources tools
-  redo-ifchange "${build_select:?}" || return
+
   if [[ -d src/ ]]; then
     redo_sources=( src/*/*.inc )
-    :dump-pretty-globals redo_sources >| ./.local/var/redo_sources.bash &&
+    :dump-pretty-globals redo_sources >| ./.local/cache/redo_sources.bash &&
     redo-stamp <<< "${redo_sources[@]}" || return
   fi
   # TODO: move and work out tools path/script/etc scans more fully elsewhere
@@ -242,7 +242,7 @@
   done
 }
 
-:xredo-index-recipe() {
+:xredo-index-param-recipe() {
   src=src/${XREDO_TARGET#@index:}
 
   redo-ifchange "$src" "${us_bbb_ns0:?}" &&
@@ -251,7 +251,7 @@
     :failerr "Indexing ${src@Q}"
 }
 
-:xredo-pack-recipe() {
+:xredo-pack-path-recipe() {
   : "${XREDO_TARGET#pack/ns[0-9]/}"
   src=src/${_%.bash}.inc
 
@@ -263,12 +263,20 @@
     :failerr "Building ns1 for ${src@Q}"
 }
 
-:xredo-pack-target() {
+:xredo-build-env-param-recipe() {
+  redo-ifchange @build:config @env::${param}
+}
+
+:xredo-env-param-recipe() {
+  :
+}
+
+:xredo-pack-recipe() {
   redo-always
   TODO package
 }
 
-:xredo-test-recipe() {
+:xredo-test-param-recipe() {
   local modid module_test covopts silent bashunit_argv
 
   modid=${XREDO_TARGET#@test:}
@@ -316,7 +324,7 @@
       "${module_tests[@]}" >&${USER_FD:?}
 }
 
-:xredo-test-target() {
+:xredo-test-recipe() {
   redo-always
   redo-ifchange "${xredo_build_targets[@]}" || return
 

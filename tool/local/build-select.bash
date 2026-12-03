@@ -18,7 +18,7 @@ XREDO_NODE=${XREDO_TARGET%:*}
 
 : 'Config must be ready before any other target, except @*:config'
 
-case "${XREDO_TARGET}" in @config | @*:config ) ;; ( * )
+case "${XREDO_TARGET}" in @config | @*:config | @env:* ) ;; ( * )
 
   : NOTE 'paralellized builds will trip on redo-ifdone, even with the proper
           input sequence. Split the build into *sequential* invocations'
@@ -34,13 +34,6 @@ esac
 
 case "${XREDO_TARGET}" in
 
-( @build )
-: about 'Perform all build targets, stamp with recipe, and taint when @build:config changes'
-    :xredo-build-target &&
-    redo-stamp <<< "$(:funbody $_)" &&
-    redo-ifchange @build:config
-  ;;
-
 ( @build:config )
 : about 'Stamp build target list and recipe function names (build select/common)'
     redo-ifchange @build:scripts:config &&
@@ -48,17 +41,10 @@ case "${XREDO_TARGET}" in
     redo-stamp < <(grep -Po '^:xredo-[A-Za-z0-9.:+-]+(?=\(\))' "${build_common:?}")
   ;;
 
-( @build:name:config )
-    :xredo-build-namemap-target &&
-    redo-stamp <<< "$(:funbody $_)" &&
-    redo-ifchange @build:config
-  ;;
-
-( @build:ns1 )
-: about 'Build the intial distribution name space; stamp recipe; taint on @build:config change'
-    :xredo-build-ns1-target &&
-    redo-stamp <<< "$(:funbody $_)" &&
-    redo-ifchange @build:config
+( @build:scripts:config )
+: about 'Stamp build script name sequence'
+    redo-ifchange "${build_configs[@]:?}" &&
+    redo-stamp <<<"${build_configs[*]:?}"
   ;;
 
 ( @build:schema_:config )
@@ -70,7 +56,7 @@ case "${XREDO_TARGET}" in
 ( @build:schema:* )
 : about 'Test compile LinkML schema (all generators)'
     \builtin . "${build_schema:?}" &&
-    :xredo-build-schema-recipe &&
+    :xredo-build-schema-param-recipe &&
     redo-stamp <<< "$(:funbody $_)"
   ;;
 
@@ -78,53 +64,8 @@ case "${XREDO_TARGET}" in
 : about 'Validate (test compile) every schema'
     redo-ifchange @build:schema_:config &&
     \builtin . "${build_schema:?}" &&
-    :xredo-build-schema-target &&
+    :xredo-build-schema-recipe &&
     redo-stamp <<< "$(:funbody $_)"
-  ;;
-
-( @build:scripts:config )
-: about 'Stamp build script name sequence'
-    redo-ifchange "${build_configs[@]:?}" &&
-    redo-stamp <<<"${build_configs[*]:?}"
-  ;;
-
-( @check )
-: about 'Run all source and project checks; stamp with recipe script'
-    :xredo-check-target &&
-    redo-stamp <<< "$(:funbody $_)" &&
-    redo-ifchange @build:config
-  ;;
-
-( @check:* )
-: about 'Run parameterized recipe; stamp with script body (typical)'
-    :xredo-check-recipe &&
-    redo-stamp <<< "$(:funbody $_)" &&
-    redo-ifchange @build:config
-  ;;
-
-( @config )
-: about 'Run target recipe; stamp with script body (typical)'
-    :xredo-config-target &&
-    redo-stamp <<< "$(:funbody $_)" &&
-    redo-ifchange @build:config
-  ;;
-
-( @index:* )
-    :xredo-index-recipe &&
-    redo-stamp <<< "$(:funbody $_)" &&
-    redo-ifchange @build:config
-  ;;
-
-( @pack )
-    :xredo-pack-target &&
-    redo-stamp <<< "$(:funbody $_)" &&
-    redo-ifchange @build:config
-  ;;
-
-( @test )
-    :xredo-test-target &&
-    redo-stamp <<< "$(:funbody $_)" &&
-    redo-ifchange @build:config
   ;;
 
 ( @test:config )
@@ -133,15 +74,41 @@ case "${XREDO_TARGET}" in
     redo-stamp < <(grep -Pv '^([\t ]*|[\t ]*\#.*)$' test/_test_bootstrap.sh)
   ;;
 
-( @test:* )
-    :xredo-test-recipe &&
+( @index:* )
+    :xredo-index-param-recipe &&
     redo-stamp <<< "$(:funbody $_)" &&
     redo-ifchange @build:config
   ;;
 
 
+( @*:config )
+    key=${XREDO_TARGET: 1:-7}
+    :${xredo_target_keymap[${key}]:?}-config-recipe &&
+    redo-ifchange @env:build::f:${_}
+  ;;
+
+( @*::* )
+    : "${XREDO_TARGET: 1}"
+    key="${_%%::*}"
+    param=${XREDO_TARGET#@"$key"::}
+    :${xredo_target_keymap[${key}]:?}-param-recipe &&
+    redo-stamp <<< "$(:funbody $_)" &&
+    [[ $key == "" ]] ||
+    redo-ifchange @env:build::A:xredo_target_keymap/"$key"
+  ;;
+
+( @* )
+: about 'Run, stamp with recipe, and taint when @build:config changes'
+    key=${XREDO_TARGET: 1}
+    :${xredo_target_keymap[${key}]:?}-recipe &&
+    redo-stamp <<< "$(:funbody $_)" &&
+    redo-ifchange @env::xredo_target_keymap/"$key"
+  ;;
+
+
+
 ( pack/*/* )
-    :xredo-pack-recipe &&
+    :xredo-pack-path-recipe &&
     redo-stamp <<< "$(:funbody $_)" &&
     redo-ifchange @build:config
   ;;

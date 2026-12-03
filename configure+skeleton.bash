@@ -3,7 +3,8 @@
 # configure.sh - Configure (existing or new) worktree from template project
 #
 # The canonical source of this script exists at configure+skeleton.bash; the
-# local file may be a copy or derived version[*].
+# local file may be a copy or derived version[*]. This is a stand-alone script;
+# all functions are inline.
 #
 # [*] See +User-Scripts-Template's base skeleton
 #   <https://github.com/user-tools/user-scripts-template>
@@ -16,22 +17,367 @@ set -eETuCo pipefail
 shopt -s failglob
 IFS=$' \t\n'
 
+:ignore() { "${@}" || :; }
+:pass() { return; }
+:sh-fun() { :pass "$(declare -F "${1:?}" 2>/dev/null)"; }
+
+# Variables to default, to default+export, and overrides to set+export
+declare -ga env_{local,exports,overrides}
+
+# Flags and default patterns for local sequence, and global path key lookup
+declare -gA env_localtype env_localdefault env_pathmap
+
+us_configure_pre=User-Script.Configure.
+
+# NOTE: would like to track var val, and render a proper config listing with
+# inline variables, not a a list of plain paths; but this is not the way to
+# get there yet.
+
+User-Script.Configure.dump-vars-with-defaults() {
+  local -n _Seq=${1} _Key="${1}[i]" _Def="${2}[i]" _PathKey='env_pathmap[$path]'
+  local i path
+  if [[ ! ${_Seq[*]:+set} ]]; then
+    echo "No such sequence ${1@Q}"
+    return 1
+  fi
+
+  for (( i = 0; i < ${#_Seq[@]}; i++ )); do
+    if [[ ${_Def:+set} ]]; then
+      printf ': "${%s:="%s"}"\n' "$_Key" "$_Def"
+    else
+      path=${!_Key}
+      if [[ ${_PathKey:+set} ]]; then
+        printf ': "${%s:="${%s:?}}"\n' "$_Key" "${_PathKey}"
+      else
+        printf ': "${%s:=%s}"\n' "$_Key" "${path@Q}"
+      fi
+    fi
+  done
+}
+
+User-Script.Configure.dump-local() {
+  local -n _Kind="env_localtype[\"\$key\"]"
+  local -n _Def="env_localdefault[\"\$key\"]"
+  local -n _PathKey='env_pathmap[$_Val]'
+  local key
+
+  for key; do
+    local -n _Val=$key
+    if [[ ! ${_Kind:+set} ]]; then
+      : "${_Val?"$(us_und "No value or type for unset key ${key@Q}" "$FUNCNAME" "$@" -- env_{local{type,default},pathmap})"}"
+      : "${_Val@A}"
+      : " ${_%%"="*}"
+      : "${_%" $key"}"
+      : "${_#" "}"
+      : "${_#declare -}"
+      _Kind=${_:--}
+    fi
+
+    # XXX: bash does not complain, but not all kinds make sense.
+    # Ie. -xn or -xa:
+    # -n requires reinitialization, only x flag is 'inherited';
+    # and -x on -a is silently ignored.
+    case "$_Kind" in
+      ( *n* )
+          printf 'declare -g%s %s=%s\n' "$_Kind" "$key" "${_Def@Q}"
+        ;;
+      # XXX: experiment with custom kinds; type combo 'an' is not used currently
+      #( an ) printf 'declare -a %s\n' "$key"
+      #    local -n _Key="${_Def}"
+      #    printf '%s+=(\n%s\n)\n' "$key" "$(
+      #        for (( i = 0; i < ${#_Val[@]}; i++ )); do
+      #          printf '  [%s]=%s\n' "${_Key[i]@Q}" "${_Val[i]@Q}"
+      #        done)"
+      #  ;;
+      ( *a* ) printf 'declare -g%s %s\n' "$_Kind" "$key"
+          printf '%s+=(\n%s\n)\n' "$key" "$(printf '  %s\n' "${_Val[@]@Q}")"
+        ;;
+      ( *A* ) printf 'declare -g%s %s\n' "$_Kind" "$key"
+          printf '%s+=(\n%s\n)\n' "$key" "$(for k in "${!_Val[@]}"; do
+            printf '  [%s]=%s\n' "${k@Q}" "${_Val[$k]@Q}"
+          done)"
+        ;;
+      ( *r* )
+          : "${_Val:-${_Def}}"
+          printf 'declare -g%s %s=%s\n' "$_Kind" "$key" "${_@Q}"
+        ;;
+      ( x | i | l | u )
+          printf 'declare -g%s %s\n' "$_Kind" "$key"
+          false
+        ;;
+      ( - ) false
+        ;;
+      ( * ) >&2 echo "Unknown kind ${_Kind@Q}"
+        return 1
+    esac &&
+      continue
+
+    local quote
+    [[ $_Kind = *i* ]] && quote=0 || quote=1
+    if [[ ${_Def:+set} ]]; then
+      # do not need quoting for defaults yet, need to use static
+      # script anyway. # ((quote)) &&
+      printf ': "${%s:="%s"}"\n' "$key" "$_Def"
+    else
+      : "${_Val?Undefined variable ${key@Q}}"
+      if [[ ${_Val:+set} ]]; then
+        if [[ ${_PathKey:+set} ]]; then
+          printf ': "${%s:="${%s:?}}"\n' "$key" "${_PathKey}"
+        else
+          ((quote)) &&
+            printf ': "${%s:=%s}"\n' "$key" "${_Val@Q}" ||
+            printf ': "${%s:=%s}"\n' "$key" "${_Val}"
+        fi
+      else
+        printf ': "${%s:=}"\n' "$key"
+      fi
+    fi
+  done
+}
+
+User-Script.Configure.make-fileset() {
+: param '~ <Seq> <Name> <Base> <Ext>'
+: about 'Find name on path, make new global for result, and push name and value onto an array'
+: input "${1:?Array name expected}"
+: input "${2:?File base name expected}"
+: input "${3:?Lookup path name expected}"
+: input "${4:?Extension list name expected}"
+  local -n _Seq=${1} _Names=${1}_seq
+  local fname=${2}
+  local -n _Lookup=${3}
+  local -n _Ext=${4}
+  local key=${fname//[!A-Za-z0-9_]/_}
+  local path bd ext
+
+  for bd in ${_Lookup//:/ }; do
+    for ext in $_Ext; do path=$bd/$fname$ext
+      [[ -f "$path" ]] || continue
+
+      [[ ${_Seq[*]:+set} ]] && : "${#_Seq[@]}" || : 0
+      ${us_configure_pre:?}make-localmap n $key "${1}[$_]"
+      _Seq+=( "$path" ) _Names+=( "$key" )
+      break 2
+    done
+  done
+
+  [[ ${path:+set} && -f ${path} ]]
+}
+
+User-Script.Configure.make-globalkey() {
+: param ' ~ <Var...>'
+  local -n _Map='env_pathmap["$_Dir"]'
+  local key
+
+  for key; do
+    local -n _Dir=$key
+    : "${_Dir:?Path expected for ${key}}"
+    _Map=$key
+  done
+}
+
+User-Script.Configure.make-localmap() {
+: about 'Helper to track local env key kind and default pattern'
+: param ' ~ <Flag> <Name> [Template] ...'
+  local name=${2:?}
+  local -n _Kind='env_localtype[$name]'
+  if [[ ${_Kind:+set} ]]; then
+    >&2 echo "Variable already mapped: ${name}"
+    return 1
+  fi
+  _Kind=${1:?}
+  env_local+=( "$name" )
+  if [[ ${3:+set} ]]; then
+    local -n _Def='env_localdefault[$name]'
+    _Def=${3}
+  fi
+}
+
+User-Script.Configure.make-lookup() {
+: param ' ~ <Dest> <Seq> <Paths...>'
+: about 'Build lookup; combine seq and paths; push value to Dest and pattern to Dest_SHSTR'
+  local -n _Path=${1} _Tpl=${1}_SHSTR _Bd
+  local tpl=${2}
+  local spec {,abs}specs
+  local path {,abs}paths
+  shift 2
+
+  for _Bd in ${tpl//:/ }; do
+    for spec; do
+      if [[ ${spec:0:1} == : ]]; then
+        local -n _Path=${spec:2}
+        [[ ! -d "$_Path/" ]] ||
+          absspecs+=( "\${${spec:2}}" ) abspaths+=( "$_Path" )
+      elif [[ ${spec:0:1} == / ]]; then
+        [[ ! -d "$spec/" ]] || absspecs+=( "$spec" ) abspaths+=( "$spec" )
+      else
+        [[ ! -d "$_Bd/$spec/" ]] ||
+          specs+=( "\${${!_Bd}}/$spec" ) paths+=( "$_Bd/$spec" )
+      fi
+    done
+  done
+  [[ ! ${absspecs[*]:+set} ]] || specs+=( "${absspecs[@]}" )
+  [[ ! ${abspaths[*]:+set} ]] || paths+=( "${abspaths[@]}" )
+  IFS=:; _Tpl=${specs[*]} _Path=${paths[*]}; IFS=$' \t\n'
+}
+
+config_dump_global_raw() {
+  declare -p "${@}" | sed \
+    -e 's/^declare --*\([aAilnrutx]*\)/declare -g\1/' \
+    -e 's/^declare -g //'
+}
+
+User-Script.Configure.context-debug-handler() {
+  echo "${_f3-}███ ${_f15-}${1}${NRM-}"
+  shift
+
+  local argv
+  while (($#)); do
+    [[ ! ${1:+set} || ${1} == -- ]] && shift && break
+    argv+=( "$1" )
+    shift
+  done
+
+  local cmd
+  if [[ ${argv[*]:+set} ]]; then
+    cmd=${argv[0]}
+    unset 'argv[0]'
+    echo "${_f6-}🮙🮙🮙 ${_f8-}$cmd ${argv[*]@Q}${NRM-}"
+  fi
+
+  local -n key
+  for key; do
+    if [[ ${key-} ]]; then
+      echo "${_f0-}▒▒▒ ${_f6-}${key@Q}${NRM-}"
+    else
+      echo "${_f0-}▒▒▒ ${_f8-}No value at ${_f6}${!key}${NRM-}"
+    fi
+  done
+}
+
+us_tenv() {
+: "${NRM:=${NORMAL:=$(tput sgr0 2>/dev/null)}}"
+: "${INV:=${REVERSE:=$(tput rev 2>/dev/null)}}"
+: "${BLD:=${BOLD:=$(tput bold 2>/dev/null)}}"
+local c
+for (( c = 0; c < 16; c++ )); do
+  declare -g "_f${c}=$(tput setaf ${c} 2>/dev/null)"
+  declare -g "_b${c}=$(tput setab ${c} 2>/dev/null)"
+done
+}
+
+us_tenv
+
+us_deb() {
+  User-Script.Configure.context-debug-handler "Debug: $1" "${@:2}" >&2
+}
+
+us_exc() {
+  User-Script.Configure.context-debug-handler "Exception: $1" "${@:2}" >&2
+  printf '%s' "${_f0-}" >&2
+  echo "${_f7-}${1}${NRM-}"
+}
+
+us_und() {
+  User-Script.Configure.context-debug-handler "Undefined: $1" "${@:2}" >&2
+  printf '%s' "${_f0-}" >&2
+  echo "${_f7-}${1}${NRM-}"
+}
+
+:xredo-build-package-namemap-configure() {
+  : "${usertools_namemap_name:="usertools_package_namemap.bash"}"
+  usertools_namemap=.local/cache/$_
+  PACKAGE_NAMEMAP_YAML=$(PATH=$US_CONFIG_PATH \builtin command -v "${usertools_namemap_name%.bash}.yaml")
+  if [[ -e $PACKAGE_NAMEMAP_YAML ]]; then
+    xredo_build_targets+=( @package:namemap:config )
+    US_NS_STATE=$usertools_namemap
+  else
+    >&2 echo "build config: No module/package alias name map"
+  fi
+  us_deb "Configured namemap" "$FUNCNAME" "$@" -- usertools_namemap{,_name} PACKAGE_NAMEMAP_YAML xredo_build_targets US_NS_STATE
+}
+
+:xredo-test-configure() {
+  if [[ -d test/ ]] &&
+    test=$(find test/ -maxdepth 1 -type f -print -quit) &&
+    [[ ${test:+set} && -f "$test" ]]
+  then
+    xredo_all_targets+=( @test )
+  else
+    >&2 echo "build config: No project tests"
+  fi
+}
+
+:xredo-build-package-linkml-schema() {
+  if [[ -d var/schema/ ]] &&
+    sch=$(find var/schema/ -maxdepth 1 -type f -print -quit) &&
+    [[ ${sch:+set} && -f "$sch" ]]
+  then
+    config_path US_SCHEMA_PATH $US_CONFIGURE_NAMEPATH schema
+    env_exports+=( US_SCHEMA_PATH )
+    xredo_build_targets+=( @build:schema )
+  else
+    >&2 echo "build config: No information schema"
+  fi
+}
+
+:xredo-build-package-ns1-src() {
+  if [[ -d src/ ]] &&
+    src=$(find src/ -maxdepth 2 -type f -print -quit) &&
+    [[ ${src:+set} && -f "$src" ]]
+  then
+    config_path US_SRC_PATH $US_CONFIGURE_NAMEPATH src
+    env_exports+=( US_SRC_PATH )
+
+    xredo_build_targets+=( @pack:ns1 )
+
+    if (( XREDO_CORES )); then
+      xredo_build_targets+=( @pack:ns1-merge )
+    fi
+
+    xredo_build_targets+=( @build:ns0-1 )
+  else
+    >&2 echo "build config: No project sources"
+  fi
+}
+
+config_feature() {
+  case "${2}" in
+  ( "${1}-"* )
+    if :sh-fun ":${2}-configure"; then
+      "$_"
+      return
+    else
+      >&2 echo "Cannot configure ${2@Q} (ignored)"
+    fi
+  esac
+}
+config_dump_local() { User-Script.Configure.dump-local "$@"; }
+config_dump_vars() { User-Script.Configure.dump-vars-with-defaults "$@"; }
+config_file() { User-Script.Configure.make-fileset "$@"; }
+config_global() { User-Script.Configure.make-globalkey "$@"; }
+config_local() { User-Script.Configure.make-localmap "$@"; }
+config_path() { User-Script.Configure.make-lookup "$@"; }
+
 # Provision to set (override) any env/variable assignment from arguments, using `declare`
-declare -ga env_{export,overrides}
 while [[ ${1:+set} && ${1} == *=* ]]; do
   \builtin declare "$1"
   env_overrides+=( "${1%%=*}" )
   shift
 done
 
-# Provision to source local script, to seed/preinit from local project settings
+# Provision to source global or local script, to seed/preinit project settings
 for US_LOCAL_ENV in \
-  "${US_LOCAL_ENV:-./.env.sh}" \
-  .local/etc/env.bash \
-  etc/env.bash
+  "${US_LOCAL_ENV:-.env.sh}" \
+  .local/config/env_${ENV_NAME:-default}.bash \
+  config/env_${ENV_NAME:-default}.bash
 do [[ -e "$US_LOCAL_ENV" ]] || continue
   \builtin . "$US_LOCAL_ENV"
 done
+
+declare vflag
+if [[ ${DEBUG:+set} && ${DEBUG} -ne 0 && ( ! ${VERBOSE:+set} || ${VERBOSE} -ne 0 ) ]]; then
+  vflag=v
+fi
 
 # Determine context: get skeleton dir, configure script's name plus tag
 
@@ -42,42 +388,25 @@ else
   US_CONFIGURE_SCRIPT="${_%.bash}"
 fi
 
-: "${GIT_TEMPLATE_REPOSITORY:=dotmpe/user-scripts-template}"
-if [[ $0 = */"$GIT_TEMPLATE_REPOSITORY"[+/.]* ]]; then
-  : 'can use base directory from current script directly'
+: "${GIT_TEMPLATE_REPOSITORY:-}"
+: "${_:-${US_TEMPLATE_REPOSITORY:-}}"
+: "${US_CONFIGURE_REPOSITORY:=${_:-dotmpe/user-scripts-template}}"
+if [[ $0 = */"$US_CONFIGURE_REPOSITORY"[+/.]* ]]; then
+  # can use base directory from current script directly
   US_SKELETON_DIR=${0%"$US_CONFIGURE_SCRIPT"*}
 else
-  : 'default builtin values only'
-  : "${GIT_TEMPLATE_REPOSITORY#*/}"
-  : "${US_SKELETON_DIR:=/src/local/${_:?}+dev}"
+  # default builtin values only
+  : "${US_CONFIGURE_REPOSITORY#*/}"
+  : "${_:?"$(us_und "Empty repo name" $FUNCNAME "$@" -- US_CONFIGURE_REPOSITORY)"}"
+  : "${US_SKELETON_DIR:=/src/local/$_+dev}"
 fi
 
 if [[ ! -d $US_SKELETON_DIR ]]; then
-  >&2 echo "No template project to copy from (none found at ${US_SKELETON_DIR@Q})"
+  >&2 echo "${_f1-}No template to copy from (none found at ${US_SKELETON_DIR@Q})${NRM-}"
   exit 2
 fi
 
-for etc in .local/etc etc; do
-  [[ -d "./$etc/" ]] && uc_etc_path+=( "$PWD/$etc" )
-  etc=$US_SKELETON_DIR/$etc
-  [[ -d "$etc/" ]] && uc_etc_path+=( "$etc" )
-done; unset etc
-IFS=:; UC_ETC_PATH=${uc_etc_path[*]}; IFS=$' \t\n'
-
-if [[ ! -e "$US_LOCAL_ENV" ]]; then
-  US_LOCAL_ENV=$(PATH=$UC_ETC_PATH \builtin command -v env.bash) || {
-    >&2 cp -v "$US_SKELETON_DIR"/etc/bash/ci_env.github.bash .local/etc/env.bash &&
-    US_LOCAL_ENV=$PWD/.local/etc/env.bash; } &&
-  \builtin . "$US_LOCAL_ENV" || {
-    stat=$?
-    >&2 echo "There is no US_LOCAL_ENV=${US_LOCAL_ENV@Q}"
-    exit $stat
-  }
-fi
-
-env_exports+=( US_LOCAL_ENV UC_ETC_PATH )
-
-# Provision to update current script, or use canonical script.
+# XXX: Provision to update current script, or use canonical script.
 # To just install just this file and keep it up to date
 # - copy and remove the standard +skeleton tag from the name, or
 # - TODO: same as copy but using symlink, or
@@ -85,10 +414,11 @@ env_exports+=( US_LOCAL_ENV UC_ETC_PATH )
 #
 #   bash -- configure.bash < .../configure+skeleton.bash
 #
-
 if [[ ${US_CONFIGURE_SCRIPT%%+*} == configure ]]; then
-  : 'standard deployment rules'
+
+  # Standard deployment rules
   US_CONFIGURE_SCRIPT_TAG="${US_CONFIGURE_SCRIPT#*+}"
+  [[ $US_CONFIGURE_SCRIPT_TAG != "$US_CONFIGURE_SCRIPT" ]] &&
   case " ${US_CONFIGURE_SCRIPT_TAG//[!A-Za-z0-9_]/ } " in
     ( *" skeleton "* )
         : 'local tag + "skeleton": update copy to template version'
@@ -99,7 +429,7 @@ if [[ ${US_CONFIGURE_SCRIPT%%+*} == configure ]]; then
         : "${US_CONFIGURE_SCRIPT_TAG/+skeleton}"
         US_CONFIGURE_SCRIPT="./configure${_:+"+$_"}"
 
-        [[ -z "${US_CONFIGURE_LOCAL%/*}" ]] || mkdir -vp "${US_CONFIGURE_LOCAL%/*}"
+        [[ -z "${US_CONFIGURE_LOCAL%/*}" ]] || mkdir -${vflag-}p "${US_CONFIGURE_LOCAL%/*}"
 
         : "$US_CONFIGURE_LOCAL"
         if ! test -e "$_"; then cp "$US_CONFIGURE_NEW" "$_"
@@ -126,31 +456,81 @@ if [[ ${US_CONFIGURE_SCRIPT%%+*} == configure ]]; then
         # - copy and remove configure.bash, or never copy at all?
         # - want to cover curl-pipe scenarios as well
       ;;
-  esac
+  esac || US_CONFIGURE_SCRIPT_TAG=
+
 else
-  : 'non-standard deployment, continue'
+  >&2 echo "Non-standard deployment, configure script left as-is"
 fi
 
+config_global US_CONFIGURE_REPOSITORY
+
+config_local - US_SKELETON_DIR
+config_local - US_CONFIGURE_SCRIPT
+config_local - US_CONFIGURE_SCRIPT_TAG
+
+# Got template basedir, establish the config lookup path to use
+
+: "${US_CONFIGURE_NAMEPATH:=US_SKELETON_DIR:PWD}"
+config_local - US_CONFIGURE_NAMEPATH
+
 # Start the actual configuration process
-#
+
+config_path US_CONFIG_PATH $US_CONFIGURE_NAMEPATH .local/config config /etc/userscripts /etc/usertools
+config_path US_TOOL_PATH $US_CONFIGURE_NAMEPATH tool/local
+
+config_local x US_CONFIG_PATH $US_CONFIG_PATH_SHSTR
+config_local x US_TOOL_PATH $US_TOOL_PATH_SHSTR
+
+: "${US_SCR_EXT:=.bash .sh}"
+config_local - US_SCR_EXT
+
+: "${US_PROFILE_NAME:=ci_env.github}"
+#config_local - US_PROFILE_NAME
+
+# XXX: profile should integrate or otherwise process the skeleton seed here?
+if [[ ! -e "$US_LOCAL_ENV" ]]; then
+  US_LOCAL_ENV=$(PATH=$US_CONFIG_PATH \builtin command -v ${US_PROFILE_NAME}.bash) || {
+
+    >&2 mkdir -${vflag-}p .local/config &&
+    >&2 cp ${vflag:+-v} \
+      "$US_SKELETON_DIR"/config/bash/${US_PROFILE_NAME}.bash \
+      .local/config/${US_PROFILE_NAME}.bash &&
+    US_LOCAL_ENV=$PWD/.local/config/${US_PROFILE_NAME}.bash; } &&
+  \builtin . "$US_LOCAL_ENV" || {
+    stat=$?
+    >&2 echo "There is no US_LOCAL_ENV=${US_LOCAL_ENV@Q}"
+    exit $stat
+  }
+fi
+
+config_local x US_LOCAL_ENV
+
+: "${US_ENV_NAME:=${US_ENV_DEFAULT:-dev}}"
+config_local - US_ENV_NAME
+
+: "${US_LOCAL_PROFILE_NAME:=default}"
+config_local - US_LOCAL_PROFILE_NAME
+
 
 for US_TEMPLATE_CONFIG in \
-  "${US_TEMPLATE_CONFIG:-etc/user_script_template.bash}" \
-  .local/etc/user_script_template.bash \
-  "$US_SKELETON_DIR"/etc/user_script_template.bash
+  "${US_TEMPLATE_CONFIG:-config/user_script_template.config.bash}" \
+  .local/config/user_script_template.config.bash \
+  "$US_SKELETON_DIR"/config/user_script_template.config.bash
 do [[ -e "$US_TEMPLATE_CONFIG" ]] || continue; done
 \builtin . "$US_TEMPLATE_CONFIG"
+
+# First do the always-run part: go over the copy and symlink lists
 
 #shellcheck disable=2154
 for file in "${us_skeleton_copy[@]}"; do
   us_src="$US_SKELETON_DIR/${file}"
-  if [[ ! -e $us_src ]]; then
-    >&2 echo "No template source ${us_src}"
+  if [[ ! -f $us_src ]]; then
+    >&2 echo "No template file source ${us_src}"
     exit 1
   else
     if [[ ! -s $file ]]; then
-      >&2 mkdir -vp "${file%/*}" &&
-      >&2 cp -v "$us_src" "./${file}"
+      >&2 mkdir -${vflag-}p "${file%/*}" &&
+      >&2 cp ${vflag:+-v} "$us_src" "./${file}"
     fi
   fi
 done
@@ -159,75 +539,61 @@ done
 for file in "${us_skeleton_symlink[@]}"; do
   us_src="$US_SKELETON_DIR/${file}"
   if [[ ! -e $us_src ]]; then
-    >&2 echo "No template source ${us_src}"
+    >&2 echo "No template symlink destination ${us_src}"
     exit 1
   else
     if [[ ! -e ${file} ]]; then
       if [[ -h ${file} ]]; then rm "$file" || exit; fi
-      >&2 mkdir -vp "${file%/*}" &&
-      >&2 ln -s "$us_src" "$file"
+      >&2 mkdir -${vflag-}p "${file%/*}" &&
+      >&2 ln -${vflag-}s "$us_src" "$file"
     fi
   fi
 done
 unset file us_src
 
-# Configure project
+# NOTE: the above should use a more capable core but only if installed; see
+# older project setups with directives for COPY, SYMLINK, LINE, PATH, ENV, GIT
+# etc.
+
+# Now start to configure the actual project
+
 : "${GIT_ORIGIN_URL:-$(git config --get remote.${GIT_REMOTE:-origin}.url)}"
 : "${_#"${GIT_ORIGIN_NETPATH:-git@github.com:}"}"
 GIT_PROJECT_REPOSITORY=${_%.git}
 
-local_template_env_vars=(
-  GIT_TEMPLATE_REPOSITORY
+template_vars=(
+  #GIT_TEMPLATE_REPOSITORY
   GIT_PROJECT_REPOSITORY
   US_SKELETON_DIR
 )
 
 # Configure Redo (project build targets)
 
-if [[ ! -e ${XREDO_CONFIG:=.local/etc/xredo_default.bash} ]]; then
+: "${XREDO_CORES:=10}" 'Set to 0 to disable any (bash/redo/bashunit) parallelization'
+config_local ri XREDO_CORES
 
-  xredo_all_targets=( @config )
+if [[ -e ${XREDO_CONFIG:=.local/config/xredo_default.bash} ]]; then
+  \builtin . "${XREDO_CONFIG}"
+else
+  >&2 echo "build config: Starting new x-redo configuration"
+
+  xredo_all_targets=( )
   xredo_build_targets=( )
 
-  : "${usertools_namemap_name:="usertools_package_namemap.bash"}"
-  usertools_namemap=.local/var/$_
-  US_NS_STATE=$usertools_namemap
-  : "$PWD/schema:$US_SKELETON_DIR/schema"
-  PACKAGE_NAMEMAP_YAML=$(PATH=$_ \builtin command -v "${usertools_namemap_name%.bash}.yaml")
+  # TODO: sketch out the schema for uc_configure_features...
+  for build_step in "${uc_configure_features[@]:?}"; do
+    for uc_feat in "${...[@]:?}"; do
+      config_feature xredo-$build_step $uc_feat
+    done
+    xredo_all_targets+=( @$build_step )
+  done
 
-  if [[ -e $PACKAGE_NAMEMAP_YAML ]]; then
-    xredo_build_targets+=( @build:name:config )
-  fi
+  # Finished build-sequence detection, write to x-redo build config file
 
-  if [[ -d src/ ]] &&
-    src=$(find src/ -maxdepth 2 -type f -print -quit) &&
-    [[ ${src:+set} && -f "$src" ]]
-  then
-    xredo_all_targets+=( @build )
-    xredo_build_targets+=( @build:ns1 )
-
-    if [[ -d var/schema/ ]] &&
-      sch=$(find var/schema/ -maxdepth 1 -type f -print -quit) &&
-      [[ ${sch:+set} && -f "$sch" ]]
-    then
-      xredo_build_targets+=( @build:schema )
-    fi
-    unset sch
-  fi
-
-  if [[ -d test/ ]] &&
-    test=$(find test/ -maxdepth 1 -type f -print -quit) &&
-    [[ ${test:+set} && -f "$test" ]]
-  then
-    xredo_all_targets+=( @test )
-  fi
-  xredo_all_targets+=( @check )
-  unset src test
-
-  seed=etc/redo_default+seed.bash
+  seed=config/redo_default+seed.bash
   [[ -s $seed ]] || seed=$US_SKELETON_DIR/$seed
 
-  [[ -z "${XREDO_CONFIG%/*}" ]] || mkdir -vp "${XREDO_CONFIG%/*}"
+  [[ -z "${XREDO_CONFIG%/*}" ]] || mkdir -${vflag-}p "${XREDO_CONFIG%/*}"
 
   cp "$seed" "${XREDO_CONFIG:?}" &&
   repl_all="xredo_all_targets=( ${xredo_all_targets[*]} )" &&
@@ -251,65 +617,66 @@ fi
 
 # Configure Redo (script files)
 
-if [[ ! -e ${XREDO_ENV:=.local/var/xredo_env.bash} ]]; then
-  xredo_env_sources=(
-    "env_common.bash"
-    "dsl-common.bash"
-  )
-  xredo_scr_sources=(
-    "build-select.bash"
-    "build_common.bash"
-    "build_schema.bash"
-    "us-bbb.ns0.bash"
-  )
+if [[ ! -e ${XREDO_ENV:=.local/cache/xredo_env.bash} ]]; then
+  >&2 echo "build config: Starting new x-redo build environment"
 
-  path=$PATH:tool/local:$US_SKELETON_DIR/tool/local
+  declare -ga {xredo_env_{bynames,vars,files},xredo_scr_files}{,_seq}
 
-  declare -ga env_files
-  for xredo_env_src in "${xredo_env_sources[@]}"; do
-    env_files+=( "$(PATH=$path \builtin command -v "${xredo_env_src:?}")" )
-  done
+  config_file xredo_env_files env_common US_TOOL_PATH US_SCR_EXT
+  config_file xredo_env_files dsl-common US_TOOL_PATH US_SCR_EXT
 
-  declare -ga build_configs
-  for xredo_scr in "${xredo_scr_sources[@]}"; do
-    build_configs+=( "$(PATH=$path \builtin command -v "${xredo_scr:?}")" )
-  done
+  [[ ${xredo_scr_files[*]:+set} ]] && offset=${#xredo_scr_files[*]} || offset=0
+  config_file xredo_scr_files build-select US_TOOL_PATH US_SCR_EXT
+  config_file xredo_scr_files build_common US_TOOL_PATH US_SCR_EXT
+  config_file xredo_scr_files build_schema US_TOOL_PATH US_SCR_EXT
+  config_file xredo_scr_files us-bbb.ns0 US_TOOL_PATH US_SCR_EXT
 
-  declare -gn \
-    build_select='build_configs[0]' \
-    build_common='build_configs[1]' \
-    build_schema='build_configs[2]' \
-    us_bbb_ns0='build_configs[3]' \
-    BUILD_SELECT_SH=build_select
-
-  build_env=(
-    env_files
-    build_{configs,select,common,schema}
-    us_bbb_ns0
-    BUILD_SELECT_SH
+  xredo_env_vars+=(
     usertools_namemap
-    US_NS_STATE
     PACKAGE_NAMEMAP_YAML
+    US_NS_STATE
   )
 
-  [[ -z "${XREDO_ENV%/*}" ]] || mkdir -vp "${XREDO_ENV%/*}"
+  config_local n BUILD_SELECT_SH build_select
+
+  xredo_env_vars+=(
+    xredo_{env,scr}_files
+    "${xredo_env_files_seq[@]}"
+    "${xredo_scr_files_seq[@]}"
+    BUILD_SELECT_SH
+  )
+
+  [[ -z "${XREDO_ENV%/*}" ]] || mkdir -${vflag-}p "${XREDO_ENV%/*}"
   {
-    echo "# skeleton template env"
-    declare -p "${local_template_env_vars[@]}" |
-      sed 's/^declare --*\([xn]*\)/declare -g\1/'
-    echo "# build env configuration"
-    declare -p "${build_env[@]}" |
-      sed 's/^declare --*\([xn]*\)/declare -g\1/'
-    echo "# Local and skeleton tool/local path"
-    echo "PATH+=:tool/local:\$US_SKELETON_DIR/tool/local"
-    echo export PATH
-    echo
-    echo . \"${XREDO_CONFIG:?}\"
-    printf '. "%s"\n' "${env_files[@]}"
+    echo "# Skeleton template env"
+    config_dump_global_raw "${template_vars[@]}"
+
+    echo "# Build env config and scripts"
+    config_dump_local "${xredo_env_vars[@]}"
+    echo . \"\${XREDO_CONFIG:=${XREDO_CONFIG:?}}\"
+    echo "# Default included configuration (TODO: builtin?)"
+    printf '. "${%s:?}"\n' "${xredo_env_files_seq[@]}"
+
+    #if [[ -${ENV_NAME:-dev}- = *-dev-* ]]; then
+      echo "# Local and skeleton tool/local path"
+      config_dump_local US_CONFIGURE_NAMEPATH US_CONFIG_PATH US_TOOL_PATH
+      echo "PATH+=:tool/local:\$US_SKELETON_DIR/tool/local"
+      echo export PATH
+      echo
+    #fi
     echo "# Generated at $(date --iso=sec), by ${0##*/} PID $$"
   } > "${XREDO_ENV:?}"
 
-  unset path local_template_env_vars build_env
+  # Remove xredo env vars from env_local
+  for (( i = ${#env_local[@]}-1; i > -1; i-- )); do
+    key1=${env_local[i]}
+    for key2 in "${xredo_env_vars[@]:?}" "${template_vars[@]}"; do
+      if [[ $key1 == "$key2" ]]; then
+        unset "env_local[$i]"
+      fi
+    done
+  done
+  unset path xredo_env_vars
 fi
 
 if [[ $US_LOCAL_ENV != /* &&
@@ -320,38 +687,41 @@ if [[ $US_LOCAL_ENV != /* &&
   >&2 echo "Locally configured, not updating LOCAL_ENV"
 else
   : 'localize'
-  LOCAL_ENV=.local/env/default.bash
+  # XXX: this should be config path + profile name, where profile is 'env'+'default'?
+  LOCAL_ENV=.local/cache/local-env.bash
+  #LOCAL_ENV=.local/config/${US_PROFILE_NAME}_${ENV_NAME-}.bash
   LOCAL_CLEAN_PATH=(
     .redo
     .local/cache
     .local/build
-    .local/var
     "${us_skeleton_copy[@]}"
     "${us_skeleton_symlink[@]}"
   )
-  : "${XREDO_CORES:=10}"
   LOCAL_CLEAN_VAR=(
     XREDO_{CONFIG,ENV}
     LOCAL_ENV
   )
-  [[ -z "${LOCAL_ENV%/*}" ]] || mkdir -vp "${LOCAL_ENV%/*}"
+
+  [[ -z "${LOCAL_ENV%/*}" ]] || mkdir -${vflag-}p "${LOCAL_ENV%/*}"
   {
+    printf ': "${%s:=%s}"\n' US_SKELETON_DIR "${US_SKELETON_DIR:?}"
+
     echo "# Extending from configure US_LOCAL_ENV"
     printf '. "${%s:=%s}"\n' US_LOCAL_ENV "${US_LOCAL_ENV:?}"
+
+    if [[ ${US_LOCAL_PROFILE_NAME} = default ]]; then
+      echo "# Local default profile settings"
+      printf ': "${%s:=%s}"\n' DEFAULT_LOCAL_ENV "${LOCAL_ENV:?}"
+      config_dump_local "${env_local[@]}"
+    fi
+    #echo "# Env overrides and exports"
+    #config_dump_local "${env_overrides[@]}" "${env_exports[@]}"
+
     echo 'export UC_ENV_CONFIG_PID=$$'
-    echo "# Redo config"
-    printf ': "${%s:=%s}"\n' XREDO_CONFIG "${XREDO_CONFIG:?}"
-    printf ': "${%s:=%s}"\n' XREDO_CORES "${XREDO_CORES:?}"
-    printf ': "${%s:=%s}"\n' XREDO_ENV "${XREDO_ENV:?}"
     echo "# Local and skeleton tool/local path"
-    printf ': "${%s:=%s}"\n' US_SKELETON_DIR "${US_SKELETON_DIR:?}"
     echo "PATH+=:tool/local:tool/local/exec"
     echo "PATH+=:\$US_SKELETON_DIR/tool/local:\$US_SKELETON_DIR/tool/local/exec"
     echo export PATH
-    echo "# Env overrides and exports"
-    for _env in "${env_overrides[@]}" "${env_exports[@]}"; do
-      printf 'export %s=%q\n' "${_env:?}" "${!_env-}"
-    done
     echo
     echo "# Reset config"
     echo 'RESET_PATHS=( '
@@ -360,19 +730,29 @@ else
     echo ')'
     cat <<'EOM'
 
-case "${0##*/}" in default.bash )
+case "${0##*/}" in local-env.bash )
 
   drop_paths() {
-    # TODO: build-in prompt or require --force or --yes
-    rm -rf "${RESET_PATHS[@]:?}" &&
+    local vflag
+    if [[ ${DEBUG:+set} && ${DEBUG} -ne 0 && ( ! ${VERBOSE:+set} || ${VERBOSE} -ne 0 ) ]]; then
+      vflag=v
+    fi
+
+    # TODO: builtin prompt to reset project
+    case "${1-}" in ( -f | --force | --yes ) ;; ( * )
+      echo "Use -f or --force to delete files"
+      return 1
+    esac
+
+    rm -${vflag-}rf "${RESET_PATHS[@]:?}" &&
     echo "All resettable files dropped"
   }
 
   case "${1-}" in
     ( --help ) cat <<EOM_
 Usage:
-  default.bash --reset           Delete resettable paths
-  default.bash --reconfigure     Delete paths and reconfigure
+  default.bash --reset ...           Delete resettable paths
+  default.bash --reconfigure ...     Delete paths and reconfigure
 
 Deletes the following paths:
 $(for path in "${RESET_PATHS[@]:?}"; do
@@ -382,12 +762,12 @@ $(for path in "${RESET_PATHS[@]:?}"; do
 EOM_
 ;;
 
-    ( --reconfigure ) drop_paths &&
+    ( --reconfigure ) drop_paths "${@:2}" &&
         bash "${US_SKELETON_DIR:?}/configure+skeleton.bash" &&
         redo @config
       ;;
 
-    ( --reset ) drop_paths ;;
+    ( --reset ) drop_paths "${@:2}" ;;
 
     ( * ) >&2 echo "Unkown argument ${1@Q} ($0)"
       exit 1 ;;

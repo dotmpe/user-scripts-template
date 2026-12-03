@@ -9,12 +9,11 @@ dist/
 .local/agent
 .local/build
 .local/cache
-.local/etc
+.local/config
 .local/log
 .local/mnt
 .local/sync
 .local/user/data
-.local/var
 # XXX: Not sure where user data could/should live.
 
 # Redo build database

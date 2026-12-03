@@ -2,7 +2,7 @@
 
 # Initial linkml target recipes
 
-:xredo-build-schema-recipe() {
+:xredo-build-schema-param-recipe() {
   local {in,out}put
   IFS=: read -r input output <<<"${XREDO_TARGET##@build:schema:}"
 
@@ -18,7 +18,7 @@
   say.v "Generated output for schema ${input##*/}"
 }
 
-:xredo-build-schema-target() {
+:xredo-build-schema-recipe() {
   local {in,out}put targets base
   output=.local/build/schema
 

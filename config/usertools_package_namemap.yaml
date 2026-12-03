@@ -1,0 +1,97 @@
+#  Name maps for +User-Tools source to ns1 dist
+#  1. globalized name
+#  2. other local alias name
+#  3. short tag name
+---
+map:
+  source: ns0
+  targets: ns1 n11 ns111
+
+  about: |
+    Map source terms to NS1 dist terms.
+
+  description: |
+
+    The intentend schema consists of named, callable modules with more
+    individual named calls on it, that end up (in some way) into packages. The
+    root packages are project wide, and given. And then there are ("virtual")
+    module packages. All that is background to this document, this just concerns
+    itself with recording non-heuristic name mappings.
+
+    TODO: The document should be auto-amended after source scanning detects new
+    terms or changes.
+
+    Each top level mapping holds source defined terms for keys. The value is
+    normally a sequence of other notations or names that the term literally maps
+    onto, and for structured terms another, nested sub-mapping is given.
+
+    Modules can be further "nested" by a rest-dotpath instead of a single term,
+    but there is no implied (parent) module structure; the exact Id presents
+    a module path, and the latter dotpath element is its name.
+
+    When a source term is not present, it is simply converted through heuristic
+    means. This document provides for two things: slightly amended global meanings,
+    and ultra small tags.
+
+    The first name is the global, best choice, conservative text-range Id. If
+    there are multiple entries, then any of those subsequent name can be used
+    instead when the context is already clear, e.g. for within a call, module
+    and/or package.
+
+    Small tags make often printed Id's much less noisy. The package names in
+    particular want to specify such a short tag, so that it can be used to to
+    make an entire context rely on them. Ie. log event tagging or
+    variable/function naming is much more terse and readable when it can include
+    small package or module level tag for the specific context, and still
+    achieve collision free name spaces.
+
+package:
+  User-Tools:
+    - usertools
+    - usrtools
+  User-Scripts:
+    - userscripts
+    - usrscr
+    - us
+  User-Conf:
+    - userconfig
+    - usrconf
+    - uc
+
+module:
+  User-Conf:
+    Dev:
+      - developmentkit
+      - devkit
+      - dk
+  User-Scripts:
+    Format.Include:
+      - include
+      - inc
+    Docker:
+      - docker
+      - dckr
+    Namespace:
+      - namespace
+      - ns
+    #Operating-System:
+    #  - os
+    Part:
+      - partgroup
+    Pre-Processor:
+      - preprocessor
+      - preproc
+      - pp
+    Shell:
+      - cmdshell
+      - shell
+      - sh
+    String:
+      - string
+      - str
+    System:
+      - system
+      - sys
+    Terminal:
+      - vte
+      - term
